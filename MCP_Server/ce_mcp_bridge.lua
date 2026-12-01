@@ -3431,6 +3431,104 @@ function cmd_get_memory_record(params)
     return { success = true, record = unit18_rec_to_table(rec) }
 end
 
+--- Searches every record in the address list (nested records included) by
+--- description. Callable straight from Lua — e.g. through evaluate_lua:
+---
+---   local r = findMemoryRecords{ re = "^00[1-9] " }
+---   for _, rec in ipairs(r.records) do print(rec.ID, rec.Description) end
+---
+--- query.re     Lua pattern matched against the description.
+--- query.text   Literal substring; pattern metacharacters stay literal.
+--- query.offset Matches to skip (default 0).
+--- query.limit  Matches to return; omitted means no limit.
+--- Both matchers must pass when both are supplied.
+---
+--- Returns { success = true, total, offset, limit, returned, re, text,
+--- records } with records holding live MemoryRecord objects in address-list
+--- display order, or { success = false, error, error_code }.
+function findMemoryRecords(query)
+    query = query or {}
+    local re   = query.re
+    local text = query.text
+
+    if re == nil and text == nil then
+        return { success = false, error = "re or text required", error_code = "INVALID_PARAMS" }
+    end
+    if re ~= nil and type(re) ~= "string" then
+        return { success = false, error = "re must be a string", error_code = "INVALID_PARAMS" }
+    end
+    if text ~= nil and type(text) ~= "string" then
+        return { success = false, error = "text must be a string", error_code = "INVALID_PARAMS" }
+    end
+
+    -- Probe the pattern once so a malformed one reports INVALID_PARAMS here
+    -- instead of blowing up mid-scan.
+    if re ~= nil and not pcall(function() string.find("", re) end) then
+        return { success = false, error = "Invalid Lua pattern: " .. re, error_code = "INVALID_PARAMS" }
+    end
+
+    local function matches(desc)
+        if re ~= nil and not string.find(desc, re) then return false end
+        -- plain=true keeps `text` literal: "0.5" must not match "0x5".
+        if text ~= nil and not string.find(desc, text, 1, true) then return false end
+        return true
+    end
+
+    local offset = query.offset or 0
+    local limit  = query.limit  -- nil: no limit, so direct callers see every match
+
+    local al, aerr = unit18_get_al()
+    if not al then return aerr end
+
+    local okC, count = pcall(function() return al.Count end)
+    if not okC then count = 0 end
+
+    local records = {}
+    local total = 0
+    for i = 0, count - 1 do
+        local okR, rec = pcall(function() return al[i] end)
+        if okR and rec then
+            local desc = tostring(unit18_prop(rec, "Description") or "")
+            if matches(desc) then
+                total = total + 1
+                if total > offset and (limit == nil or #records < limit) then
+                    table.insert(records, rec)
+                end
+            end
+        end
+    end
+
+    return {
+        success  = true,
+        total    = total,
+        offset   = offset,
+        limit    = limit,
+        returned = #records,
+        re       = re,
+        text     = text,
+        records  = records,
+    }
+end
+
+-- MCP wrapper around findMemoryRecords: the wire format wants plain tables,
+-- so this only converts the records the core already selected.
+function cmd_get_memory_record_by(params)
+    local result = findMemoryRecords({
+        re     = params.re,
+        text   = params.text,
+        offset = params.offset,
+        limit  = params.limit or 100, -- MCP default; direct Lua callers get no limit
+    })
+    if not result.success then return result end
+
+    local records = {}
+    for _, rec in ipairs(result.records) do
+        table.insert(records, unit18_rec_to_table(rec))
+    end
+    result.records = records
+    return result
+end
+
 function cmd_create_memory_record(params)
     local description = params.description
     local address     = params.address
@@ -6236,6 +6334,7 @@ local commandHandlers = {
     get_address_list         = cmd_get_address_list,
     get_address_tree         = cmd_get_address_tree,
     get_memory_record        = cmd_get_memory_record,
+    get_memory_record_by     = cmd_get_memory_record_by,
     create_memory_record     = cmd_create_memory_record,
     delete_memory_record     = cmd_delete_memory_record,
     get_memory_record_value  = cmd_get_memory_record_value,

@@ -1607,6 +1607,36 @@ def get_memory_record(id: int = None, description: str = None) -> str:
     return format_result(ce_client.send_command("get_memory_record", params))
 
 @mcp.tool()
+def get_memory_record_by(re: str = None, text: str = None,
+                         offset: int = 0, limit: int = 100) -> str:
+    """Find memory records whose description matches a pattern or literal text.
+
+    Searches every record in the address list, including nested ones, and
+    returns them in address-list display order.
+
+    Args:
+        re: Lua pattern matched against the description (e.g. "^00[1-9] ").
+            A malformed pattern returns INVALID_PARAMS rather than failing.
+        text: Literal substring matched against the description; pattern
+            metacharacters are treated as plain characters.
+        offset: Number of matching records to skip (default 0).
+        limit: Maximum number of matching records to return (default 100).
+
+    At least one of re / text is required; when both are given a record must
+    satisfy both.
+
+    Returns JSON with: success, total (match count), offset, limit, returned,
+    re, text, records (list of {id, description, address, type, value, offsets,
+    enabled}).
+    """
+    params = {"offset": offset, "limit": limit}
+    if re is not None:
+        params["re"] = re
+    if text is not None:
+        params["text"] = text
+    return format_result(ce_client.send_command("get_memory_record_by", params))
+
+@mcp.tool()
 def create_memory_record(description: str, address: str, var_type: str = "dword") -> str:
     """Create a new memory record in the cheat table address list.
 
