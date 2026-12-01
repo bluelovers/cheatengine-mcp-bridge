@@ -1563,6 +1563,33 @@ def get_address_list(offset: int = 0, limit: int = 100) -> str:
     return format_result(ce_client.send_command("get_address_list", {"offset": offset, "limit": limit}))
 
 @mcp.tool()
+def get_address_tree(id: int = None, depth: int = 2) -> str:
+    """Return the cheat table address list as a hierarchy instead of a flat sequence.
+
+    Unlike get_address_list (display order only, no parent/child links), every
+    node carries its parentId (omitted on top-level roots), and group headers,
+    addresses and variable types are explicit. Two views of the same tree are
+    returned: an indented Playwright-style ARIA `snapshot` for reading, and a
+    nested `tree` for programmatic use.
+
+    Args:
+        id: Root node (memory record) id. Omit to start from the top level.
+        depth: Descendant levels to include below the root — 2 (default),
+            1 for direct children only, -1 for unlimited. A node on the depth
+            limit that still has children is marked truncated=true and appears
+            in the snapshot with [has-children] rather than being dropped.
+
+    Returns JSON with: success, root_id, depth, total_records, node_count,
+    truncated_count, snapshot (indented text) and tree (nested list of nodes:
+    {id, parentId, description, address, type, is_group_header, has_children,
+    child_count, truncated, children}).
+    """
+    params = {"depth": depth}
+    if id is not None:
+        params["id"] = id
+    return format_result(ce_client.send_command("get_address_tree", params))
+
+@mcp.tool()
 def get_memory_record(id: int = None, description: str = None) -> str:
     """Retrieve a single memory record by ID or description.
 

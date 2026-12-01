@@ -2597,6 +2597,27 @@ rejected with `INVALID_PARAMS` rather than silently scanning for nothing.
 
 ---
 
+### `get_address_tree`
+
+**Purpose:** Get the address list as a parent/child hierarchy instead of a flat display-order sequence. Also emits a Playwright-style ARIA snapshot of the same tree.
+
+**Parameters:**
+- `id` (int, optional): Root node (memory record) id. Omit to start from the top level.
+- `depth` (int, default `2`): Descendant levels to include below the root; `1` = direct children only, `-1` = unlimited. A node on the depth limit that still has children is emitted with `truncated: true` and a `[has-children]` marker instead of being dropped.
+
+**Returns:** JSON with:
+- `success` (bool)
+- `root_id` (int): Echoes `id`. Omitted from the response when starting from the top level.
+- `depth` (int)
+- `total_records` (int): Total records in the address list (including nodes outside the returned subtree).
+- `node_count` (int): Nodes present in `tree`.
+- `truncated_count` (int): Nodes cut off by the depth limit.
+- `snapshot` (str): Indented ARIA-style text, one line per node —
+  `- group "001-010" [id=12]` / `- record "001 xxx" [id=15] [parent=12] [address="mod.exe"+BF9A24] [type=…] [has-children]`. Role is `group` for group headers, `record` otherwise; `[parent=…]` is omitted on top-level nodes; `[address=…]` echoes CE's `Address` and `[type=…]` CE's `VarType` string, both omitted when empty.
+- `tree` (array): Nested nodes `{id, parentId, description, address, type, is_group_header, has_children, child_count, truncated, children}`; `parentId` holds the parent record id and is **omitted on top-level roots** (no parent).
+
+---
+
 ### `get_memory_record`
 
 **Purpose:** Get a specific memory record by ID or description.

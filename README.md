@@ -298,6 +298,7 @@ Use the `ping` tool to verify connectivity:
 |------|-------------|
 | `load_table`, `save_table` | Load / save `.CT` cheat table files |
 | `get_address_list` | Enumerate entries in the active cheat table |
+| `get_address_tree` | Return the address list as a parent/child tree with an ARIA-style snapshot |
 
 ### Kernel Mode (DBK / DBVM)
 | Tool | Description |

@@ -3152,13 +3152,17 @@ local function unit18_check_filename(filename)
     end
 end
 
+-- Reads a single record property; nil when CE refuses the read or the value
+-- itself is nil. Shared by every Unit-18 record serializer.
+local function unit18_prop(rec, name)
+    local ok, v = pcall(function() return rec[name] end)
+    return ok and v or nil
+end
+
 local function unit18_rec_to_table(rec)
     if not rec then return nil end
 
-    local function prop(name)
-        local ok, v = pcall(function() return rec[name] end)
-        return ok and v or nil
-    end
+    local function prop(name) return unit18_prop(rec, name) end
 
     local offsetCount = prop("OffsetCount") or 0
     local offsets = {}
@@ -3236,6 +3240,165 @@ function cmd_get_address_list(params)
         limit    = limit,
         returned = returned,
         records  = records,
+    }
+end
+
+-- Address list as a hierarchy instead of a flat sequence.
+--   id    — subtree root; omitted means the top-level records.
+--   depth — descendant levels to include (default 2), -1 for unlimited.
+-- A node sitting on the depth limit that still owns children is emitted with
+-- truncated = true (plus a [has-children] marker in the snapshot) instead of
+-- being silently dropped.
+function cmd_get_address_tree(params)
+    local depth = params.depth
+    if depth == nil then depth = 2 end
+    if type(depth) ~= "number" or depth < -1 or depth ~= math.floor(depth) then
+        return { success = false, error = "depth must be an integer >= -1", error_code = "INVALID_PARAMS" }
+    end
+
+    local id = params.id
+    if id ~= nil then
+        id = tonumber(id)
+        if id == nil then
+            return { success = false, error = "id must be a number", error_code = "INVALID_PARAMS" }
+        end
+    end
+
+    local al, aerr = unit18_get_al()
+    if not al then return aerr end
+
+    local okC, count = pcall(function() return al.Count end)
+    if not okC then count = 0 end
+
+    -- One flat pass: every record already exposes Parent, so the hierarchy is
+    -- recovered by id lookup. Walking Child[] instead would depend on an
+    -- undocumented index base and silently lose a child when wrong.
+    local byId  = {}
+    local order = {}
+    local top   = {}
+
+    for i = 0, count - 1 do
+        local okR, rec = pcall(function() return al[i] end)
+        if okR and rec then
+            local rid = unit18_prop(rec, "ID")
+            if rid ~= nil then
+                local parent = unit18_prop(rec, "Parent")
+                local pid = parent and unit18_prop(parent, "ID") or nil
+                local node = {
+                    id              = rid,
+                    parentId        = pid,
+                    description     = tostring(unit18_prop(rec, "Description") or ""),
+                    address         = tostring(unit18_prop(rec, "Address") or ""),
+                    type            = tostring(unit18_prop(rec, "VarType") or ""),
+                    is_group_header = unit18_prop(rec, "IsGroupHeader") or false,
+                    child_count     = 0,
+                    truncated       = false,
+                    children        = {},
+                }
+                byId[rid] = node
+                table.insert(order, node)
+                if pid == nil then table.insert(top, node) end
+            end
+        end
+    end
+
+    for _, node in ipairs(order) do
+        local pnode = node.parentId and byId[node.parentId]
+        if pnode then
+            pnode.child_count = pnode.child_count + 1
+            table.insert(pnode.children, node)
+        end
+    end
+
+    local startNodes, rootId = top, nil
+    if id ~= nil then
+        local start = byId[id]
+        if not start then
+            return { success = false, error = "Memory record not found", error_code = "NOT_FOUND" }
+        end
+        startNodes, rootId = { start }, id
+    end
+
+    local stats = { nodes = 0, truncated = 0 }
+
+    local function build(node, level)
+        stats.nodes = stats.nodes + 1
+        local out = {
+            id              = node.id,
+            parentId        = node.parentId,
+            description     = node.description,
+            address         = node.address,
+            type            = node.type,
+            is_group_header = node.is_group_header,
+            has_children    = node.child_count > 0,
+            child_count     = node.child_count,
+            truncated       = false,
+            children        = {},
+        }
+        if node.child_count > 0 then
+            if depth < 0 or level < depth then
+                for _, child in ipairs(node.children) do
+                    table.insert(out.children, build(child, level + 1))
+                end
+            else
+                out.truncated = true
+                stats.truncated = stats.truncated + 1
+            end
+        end
+        return out
+    end
+
+    local tree = {}
+    for _, node in ipairs(startNodes) do
+        table.insert(tree, build(node, 0))
+    end
+
+    -- Playwright-style ARIA snapshot: one indented line per node, role first,
+    -- bracketed attributes after the label.
+    local function snapshot_text(v)
+        if v == nil then return "" end
+        local s = tostring(v):gsub("[%c]", " ")
+        s = s:gsub("\\", "\\\\")
+        s = s:gsub("\"", "\\\"")
+        s = s:gsub(" +", " ")
+        return (s:gsub("^ +", ""):gsub(" +$", ""))
+    end
+
+    local function snapshot_lines(nodes, indent, out)
+        for _, node in ipairs(nodes) do
+            local role = node.is_group_header and "group" or "record"
+            local line = string.rep("  ", indent) .. "- " .. role
+                .. " \"" .. snapshot_text(node.description) .. "\""
+                .. " [id=" .. tostring(node.id) .. "]"
+            if node.parentId ~= nil then
+                line = line .. " [parent=" .. tostring(node.parentId) .. "]"
+            end
+            if node.address ~= "" then
+                line = line .. " [address=\"" .. snapshot_text(node.address) .. "\"]"
+            end
+            if node.type ~= "" then
+                line = line .. " [type=" .. snapshot_text(node.type) .. "]"
+            end
+            if node.truncated then
+                line = line .. " [has-children]"
+            end
+            table.insert(out, line)
+            if #node.children > 0 then
+                snapshot_lines(node.children, indent + 1, out)
+            end
+        end
+        return out
+    end
+
+    return {
+        success         = true,
+        root_id         = rootId,
+        depth           = depth,
+        total_records   = count,
+        node_count      = stats.nodes,
+        truncated_count = stats.truncated,
+        snapshot        = table.concat(snapshot_lines(tree, 0, {}), "\n"),
+        tree            = tree,
     }
 end
 
@@ -6071,6 +6234,7 @@ local commandHandlers = {
     load_table               = cmd_load_table,
     save_table               = cmd_save_table,
     get_address_list         = cmd_get_address_list,
+    get_address_tree         = cmd_get_address_tree,
     get_memory_record        = cmd_get_memory_record,
     create_memory_record     = cmd_create_memory_record,
     delete_memory_record     = cmd_delete_memory_record,
