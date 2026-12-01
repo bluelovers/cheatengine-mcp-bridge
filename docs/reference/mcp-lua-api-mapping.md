@@ -118,7 +118,8 @@
 | `get_address_list` | `getAddressList()`；`al.getCount()`、`al.MemoryRecord[i]`、`r.Parent`、`r.Child[i]` | ✅ |
 | `get_address_tree` | 同上單次平掃 + `r.Parent` / `r.ID` 建樹；深度裁切以 `truncated` / `[has-children]` 標記 | ✅ |
 | `get_memory_record` | `getAddressList().getMemoryRecordByID(id)` 或 `getMemoryRecordByDescription(desc)` | 📄 |
-| `get_memory_record_by` | 全域 `findMemoryRecords{re,text,offset,limit}` —— 平掃 `al.MemoryRecord[i]` + `r.Description`，`string.find`（`re` 走 Lua pattern、`text` 走 `plain=true`），回傳 **MemoryRecord 物件陣列**，可經 `evaluate_lua` 直接呼叫；`cmd_` 僅做表格轉換 | ✅ |
+| `get_memory_record_by` | 全域 `findMemoryRecords{re,text,id,parentId,offset,limit}` —— 平掃 `al.MemoryRecord[i]` + `r.Description` / `r.ID` / `r.Parent`，`string.find`（`re` 走 Lua pattern、`text` 走 `plain=true`），回傳 **MemoryRecord 物件陣列**，可經 `evaluate_lua` 直接呼叫；`cmd_` 僅做表格轉換 | ✅ |
+| `get_memory_record_by_path` | 全域 `getMemoryRecordByPath(query, opts)` —— 逐步呼叫 `findMemoryRecords`（每步 `limit=1`、`parentId` 取上一步 `ID`），失敗回傳已完成的 `path`；`cmd_` 僅做表格轉換 | ✅ |
 | `get_memory_record_by_index` | `getAddressList().getMemoryRecord(index)`（0-based） | 📄 |
 | `create_memory_record` | `al.createMemoryRecord()` + 屬性 `Description` / `Address` / `VarType` | ✅ |
 | `create_group` | `al.createMemoryRecord()` + `IsGroupHeader = true` + `Options = "[moManualExpandCollapse]"` | ✅ |

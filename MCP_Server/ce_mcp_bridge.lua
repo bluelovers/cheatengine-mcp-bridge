@@ -3159,6 +3159,20 @@ local function unit18_prop(rec, name)
     return ok and v or nil
 end
 
+-- Coerces an id-like value (number or numeric string) to a number; anything
+-- else is nil, so callers can tell "no id" from a genuine 0.
+local function unit18_id(v)
+    if type(v) == "number" then return v end
+    if type(v) == "string" then return tonumber(v) end
+    return nil
+end
+
+-- Record id as a number, nil when CE reports none (group headers in some
+-- tables have no usable id, which would silently drop the path scope).
+local function unit18_rec_id(rec)
+    return unit18_id(unit18_prop(rec, "ID"))
+end
+
 local function unit18_rec_to_table(rec)
     if not rec then return nil end
 
@@ -3431,28 +3445,34 @@ function cmd_get_memory_record(params)
     return { success = true, record = unit18_rec_to_table(rec) }
 end
 
---- Searches every record in the address list (nested records included) by
---- description. Callable straight from Lua — e.g. through evaluate_lua:
+--- Searches every record in the address list (nested records included).
+--- Callable straight from Lua — e.g. through evaluate_lua:
 ---
 ---   local r = findMemoryRecords{ re = "^00[1-9] " }
 ---   for _, rec in ipairs(r.records) do print(rec.ID, rec.Description) end
 ---
---- query.re     Lua pattern matched against the description.
---- query.text   Literal substring; pattern metacharacters stay literal.
---- query.offset Matches to skip (default 0).
---- query.limit  Matches to return; omitted means no limit.
---- Both matchers must pass when both are supplied.
+--- query.re       Lua pattern matched against the description.
+--- query.text     Literal substring; pattern metacharacters stay literal.
+--- query.id       Only this record id.
+--- query.parentId Only records hanging under this parent id; -1 means "no
+---                parent" (top level only), CE record ids being positive.
+--- query.offset   Matches to skip (default 0).
+--- query.limit    Matches to return; omitted means no limit.
+--- At least one of re / text / id / parentId must be supplied, and every
+--- supplied condition has to hold (AND).
 ---
---- Returns { success = true, total, offset, limit, returned, re, text,
---- records } with records holding live MemoryRecord objects in address-list
---- display order, or { success = false, error, error_code }.
+--- Returns { success = true, total, offset, limit, returned, re, text, id,
+--- parentId, records } with records holding live MemoryRecord objects in
+--- address-list display order, or { success = false, error, error_code }.
 function findMemoryRecords(query)
     query = query or {}
-    local re   = query.re
-    local text = query.text
+    local re     = query.re
+    local text   = query.text
+    local rawId  = query.id
+    local rawPid = query.parentId
 
-    if re == nil and text == nil then
-        return { success = false, error = "re or text required", error_code = "INVALID_PARAMS" }
+    if re == nil and text == nil and rawId == nil and rawPid == nil then
+        return { success = false, error = "re, text, id or parentId required", error_code = "INVALID_PARAMS" }
     end
     if re ~= nil and type(re) ~= "string" then
         return { success = false, error = "re must be a string", error_code = "INVALID_PARAMS" }
@@ -3461,13 +3481,36 @@ function findMemoryRecords(query)
         return { success = false, error = "text must be a string", error_code = "INVALID_PARAMS" }
     end
 
+    -- Only numbers and strings reach tonumber(), so a table/boolean is
+    -- rejected outright instead of degrading into "matched nothing".
+    local wantedId = unit18_id(rawId)
+    if rawId ~= nil and wantedId == nil then
+        return { success = false, error = "id must be a number", error_code = "INVALID_PARAMS" }
+    end
+
+    local wantedParent, topLevel = nil, false
+    if rawPid ~= nil then
+        local pid = unit18_id(rawPid)
+        if pid == nil then
+            return { success = false, error = "parentId must be a number", error_code = "INVALID_PARAMS" }
+        end
+        if pid == -1 then topLevel = true else wantedParent = pid end
+    end
+
     -- Probe the pattern once so a malformed one reports INVALID_PARAMS here
     -- instead of blowing up mid-scan.
     if re ~= nil and not pcall(function() string.find("", re) end) then
         return { success = false, error = "Invalid Lua pattern: " .. re, error_code = "INVALID_PARAMS" }
     end
 
-    local function matches(desc)
+    local function matches(rec, desc)
+        if wantedId ~= nil and unit18_rec_id(rec) ~= wantedId then return false end
+        if wantedParent ~= nil then
+            local pid = unit18_rec_id(unit18_prop(rec, "Parent"))
+            if pid ~= wantedParent then return false end
+        elseif topLevel then
+            if unit18_prop(rec, "Parent") ~= nil then return false end
+        end
         if re ~= nil and not string.find(desc, re) then return false end
         -- plain=true keeps `text` literal: "0.5" must not match "0x5".
         if text ~= nil and not string.find(desc, text, 1, true) then return false end
@@ -3489,7 +3532,7 @@ function findMemoryRecords(query)
         local okR, rec = pcall(function() return al[i] end)
         if okR and rec then
             local desc = tostring(unit18_prop(rec, "Description") or "")
-            if matches(desc) then
+            if matches(rec, desc) then
                 total = total + 1
                 if total > offset and (limit == nil or #records < limit) then
                     table.insert(records, rec)
@@ -3506,6 +3549,8 @@ function findMemoryRecords(query)
         returned = #records,
         re       = re,
         text     = text,
+        id       = rawId,
+        parentId = rawPid,
         records  = records,
     }
 end
@@ -3514,10 +3559,12 @@ end
 -- so this only converts the records the core already selected.
 function cmd_get_memory_record_by(params)
     local result = findMemoryRecords({
-        re     = params.re,
-        text   = params.text,
-        offset = params.offset,
-        limit  = params.limit or 100, -- MCP default; direct Lua callers get no limit
+        re       = params.re,
+        text     = params.text,
+        id       = params.id,
+        parentId = params.parentId,
+        offset   = params.offset,
+        limit    = params.limit or 100, -- MCP default; direct Lua callers get no limit
     })
     if not result.success then return result end
 
@@ -3526,6 +3573,111 @@ function cmd_get_memory_record_by(params)
         table.insert(records, unit18_rec_to_table(rec))
     end
     result.records = records
+    return result
+end
+
+--- Walks a chain of description queries down the address list, each step
+--- scoped to the record picked by the previous one:
+---
+---   step1 = query[1] under opts.parentId
+---   step2 = query[2] under step1.id
+---   stepN = query[N] under stepN-1.id
+---
+--- Every step runs findMemoryRecords with limit = 1, so the first match in
+--- address-list display order is followed; res.total still reports how many
+--- records that step matched (that is the `matched` field of a path entry).
+---
+--- opts.parentId constrains only step 1 (absent = no constraint, -1 = top
+--- level). A per-step parentId is rejected: the path owns the scope.
+---
+--- `path` is present in BOTH outcomes: on success it is the full chain of
+--- { index, parentId, matched, id, description } entries, on failure only the
+--- steps that completed — empty when the request never reached the scan
+--- stage. `matched` is how many records that step matched, so an ambiguous
+--- step is visible even though the first one was followed.
+---
+--- Returns { success = true, depth, path, records, record } with records
+--- holding live MemoryRecord objects, or
+--- { success = false, error, error_code, path }.
+function getMemoryRecordByPath(query, opts)
+    if type(query) ~= "table" or #query == 0 then
+        return { success = false, error = "query must be a non-empty array", error_code = "INVALID_PARAMS", path = {} }
+    end
+    opts = opts or {}
+    if type(opts) ~= "table" then
+        return { success = false, error = "opts must be an object", error_code = "INVALID_PARAMS", path = {} }
+    end
+
+    local path, records = {}, {}
+    local scope  -- parent id the current step has to match
+
+    for i = 1, #query do
+        local step = query[i]
+        if type(step) ~= "table" then
+            return { success = false, error = "query[" .. i .. "] must be an object", error_code = "INVALID_PARAMS", path = path }
+        end
+        if step.parentId ~= nil then
+            return { success = false, error = "parentId is set by the path; use opts.parentId", error_code = "INVALID_PARAMS", path = path }
+        end
+
+        -- Copy so the caller's table stays untouched when we inject the scope.
+        local q = {}
+        for k, v in pairs(step) do q[k] = v end
+        q.limit = 1
+
+        -- Step 1 is scoped by the caller, every later step by the record the
+        -- previous step picked; nil means unconstrained.
+        local usedScope = (i == 1) and opts.parentId or scope
+        q.parentId = usedScope
+
+        local res = findMemoryRecords(q)
+        if not res.success then
+            res.path = path
+            return res
+        end
+        if res.total == 0 then
+            return { success = false, error = "No match at query[" .. i .. "]", error_code = "NOT_FOUND", path = path }
+        end
+
+        local rec  = res.records[1]
+        local rid  = unit18_rec_id(rec)
+        if rid == nil then
+            return { success = false, error = "Matched record at query[" .. i .. "] has no id", error_code = "INTERNAL_ERROR", path = path }
+        end
+
+        local entry = {
+            index       = i,
+            parentId    = usedScope,
+            matched     = res.total,
+            id          = rid,
+            description = tostring(unit18_prop(rec, "Description") or ""),
+        }
+        table.insert(path, entry)
+        table.insert(records, rec)
+        scope = rid
+    end
+
+    return {
+        success = true,
+        depth   = #path,
+        path    = path,
+        records = records,
+        record  = records[#records],
+    }
+end
+
+-- MCP wrapper around getMemoryRecordByPath: converts the records to plain
+-- tables. `path` is passed through untouched in both outcomes.
+function cmd_get_memory_record_by_path(params)
+    local result = getMemoryRecordByPath(params.query, params.opts)
+    if not result.success then return result end
+
+    local records = {}
+    for _, rec in ipairs(result.records) do
+        table.insert(records, unit18_rec_to_table(rec))
+    end
+    result.records = records
+    result.record  = unit18_rec_to_table(result.record)
     return result
 end
 
@@ -6335,6 +6487,7 @@ local commandHandlers = {
     get_address_tree         = cmd_get_address_tree,
     get_memory_record        = cmd_get_memory_record,
     get_memory_record_by     = cmd_get_memory_record_by,
+    get_memory_record_by_path = cmd_get_memory_record_by_path,
     create_memory_record     = cmd_create_memory_record,
     delete_memory_record     = cmd_delete_memory_record,
     get_memory_record_value  = cmd_get_memory_record_value,

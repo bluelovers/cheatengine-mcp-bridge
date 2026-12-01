@@ -2643,15 +2643,17 @@ rejected with `INVALID_PARAMS` rather than silently scanning for nothing.
 
 ### `get_memory_record_by`
 
-**Purpose:** Find memory records whose description matches a Lua pattern or a literal substring. Searches every record — nested ones included — and returns matches in address-list display order.
+**Purpose:** Find memory records by description pattern, literal description substring, record id or parent id. Searches every record — nested ones included — and returns matches in address-list display order.
 
 **Parameters:**
 - `re` (str, optional): Lua pattern matched against the description (e.g. `"^00[1-9] "`). A malformed pattern returns `INVALID_PARAMS` instead of failing mid-scan.
 - `text` (str, optional): Literal substring matched against the description; pattern metacharacters are treated as plain characters (`"0.5"` does not match `"0x5"`).
+- `id` (int, optional): Only this record id.
+- `parent_id` (int, optional): Only records whose parent has this id; `-1` selects top-level records (those with no parent). Sent on the wire as `parentId`.
 - `offset` (int, default `0`): Number of matches to skip.
 - `limit` (int, default `100`): Maximum number of matches to return.
 
-At least one of `re` / `text` is required; when both are supplied a record must satisfy both.
+At least one of `re` / `text` / `id` / `parent_id` is required; every condition supplied must hold (AND).
 
 **Returns:** JSON with:
 - `success` (bool)
@@ -2659,17 +2661,59 @@ At least one of `re` / `text` is required; when both are supplied a record must 
 - `offset` (int)
 - `limit` (int)
 - `returned` (int)
-- `re` (str), `text` (str): Echoed query; each is omitted when not supplied.
+- `re` (str), `text` (str), `id` (int), `parentId` (int): Echoed query; each is omitted when not supplied.
 - `records` (array): List of `{id, description, address, type, value, enabled, options, color, collapsed, is_group_header}`.
 
-**Lua API:** the core is the global `findMemoryRecords(query)`, callable directly from `evaluate_lua`. It takes the same `re` / `text` / `offset` / `limit` keys, but `limit` omitted means *no limit*, and `records` holds live `MemoryRecord` objects rather than plain tables. `cmd_get_memory_record_by` is a thin wrapper that only converts them and applies the MCP default `limit` of 100.
+**Lua API:** the core is the global `findMemoryRecords(query)`, callable directly from `evaluate_lua`. It takes the same `re` / `text` / `id` / `parentId` / `offset` / `limit` keys (note the camelCase `parentId` on the wire), but `limit` omitted means *no limit*, and `records` holds live `MemoryRecord` objects rather than plain tables. `cmd_get_memory_record_by` is a thin wrapper that only converts them and applies the MCP default `limit` of 100.
 
 ```lua
 local r = findMemoryRecords{ re = "^00[1-9] " }
 for _, rec in ipairs(r.records) do print(rec.ID, rec.Description) end
+
+local kids = findMemoryRecords{ parentId = 12 }   -- -1 = top level only
 ```
 
 **Error codes:** `INVALID_PARAMS`, `CE_API_UNAVAILABLE`
+
+---
+
+### `get_memory_record_by_path`
+
+**Purpose:** Walk a chain of description queries down the address list, level by level. Step *n* is scoped to the record picked by step *n-1*: `query[1]` runs under `opts.parentId`, `query[2]` under `query[1]`'s record id, and so on.
+
+**Parameters:**
+- `query` (array, required): Non-empty list of match objects, each the same shape as `get_memory_record_by`'s conditions — `{"re": ...}`, `{"text": ...}`, `{"id": ...}`. A `parentId` inside a step is rejected with `INVALID_PARAMS`: the path owns the scope.
+- `opts` (object, optional):
+  - `parentId` (int): Scope of the **first** step only. Omit for no constraint, `-1` for top-level records.
+
+**Returns (success):** JSON with:
+- `success` (bool)
+- `depth` (int): Number of steps completed (== `#query`).
+- `path` (array): One entry per completed step — `{index, parentId, matched, id, description}`. `parentId` is the scope that step ran under (omitted on step 1 when `opts.parentId` is absent); `matched` is how many records the step matched; `id` / `description` are the record that was followed. The relation `path[i].parentId == path[i-1].id` holds for `i >= 2`. **Returned on failure as well**, with only the steps that completed.
+- `records` (array): The followed records as `{id, description, address, type, value, enabled, options, color, collapsed, is_group_header}`.
+- `record` (object): Last record of the chain — the one you are now positioned under.
+
+**Returns (failure):** `{success, error, error_code, path}` where `path` holds **only the steps that completed successfully**, so a caller can see exactly how far the walk got. `path` is empty when the request never reached the scan stage (malformed query, non-object step, per-step `parentId`).
+
+Each step runs with `limit = 1`, i.e. the **first match in address-list display order** is followed; `matched` still reports the full match count so you can tell a unique path from an ambiguous one.
+
+**Example:**
+
+```json
+{
+  "query": [{ "re": "^003 " }, { "text": "HP" }, { "id": 57 }],
+  "opts": { "parentId": 12 }
+}
+```
+
+**Error codes:** `INVALID_PARAMS`, `NOT_FOUND`, `CE_API_UNAVAILABLE`
+
+**Lua API:** the core is the global `getMemoryRecordByPath(query, opts)`, callable directly from `evaluate_lua`. It returns `{success, depth, path, records, record}` with live `MemoryRecord` objects on success, and the same shape plus `path` on failure; `cmd_get_memory_record_by_path` only converts the records to plain tables.
+
+```lua
+local r = getMemoryRecordByPath({ { text = "003" }, { text = "HP" } }, { parentId = 12 })
+if r.success then print(r.record.Description) else print(r.error, #r.path) end
+```
 
 ---
 

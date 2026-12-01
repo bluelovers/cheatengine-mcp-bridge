@@ -1607,9 +1607,10 @@ def get_memory_record(id: int = None, description: str = None) -> str:
     return format_result(ce_client.send_command("get_memory_record", params))
 
 @mcp.tool()
-def get_memory_record_by(re: str = None, text: str = None,
-                         offset: int = 0, limit: int = 100) -> str:
-    """Find memory records whose description matches a pattern or literal text.
+def get_memory_record_by(re: str = None, text: str = None, id: int = None,
+                         parent_id: int = None, offset: int = 0,
+                         limit: int = 100) -> str:
+    """Find memory records by description pattern, literal text, id or parent id.
 
     Searches every record in the address list, including nested ones, and
     returns them in address-list display order.
@@ -1619,22 +1620,59 @@ def get_memory_record_by(re: str = None, text: str = None,
             A malformed pattern returns INVALID_PARAMS rather than failing.
         text: Literal substring matched against the description; pattern
             metacharacters are treated as plain characters.
+        id: Only this record id.
+        parent_id: Only records whose parent has this id; -1 selects top-level
+            records (those with no parent).
         offset: Number of matching records to skip (default 0).
         limit: Maximum number of matching records to return (default 100).
 
-    At least one of re / text is required; when both are given a record must
-    satisfy both.
+    At least one of re / text / id / parent_id is required; every condition
+    given must hold.
 
     Returns JSON with: success, total (match count), offset, limit, returned,
-    re, text, records (list of {id, description, address, type, value, offsets,
-    enabled}).
+    re, text, id, parentId, records (list of {id, description, address, type,
+    value, offsets, enabled}).
     """
     params = {"offset": offset, "limit": limit}
     if re is not None:
         params["re"] = re
     if text is not None:
         params["text"] = text
+    if id is not None:
+        params["id"] = id
+    if parent_id is not None:
+        params["parentId"] = parent_id
     return format_result(ce_client.send_command("get_memory_record_by", params))
+
+@mcp.tool()
+def get_memory_record_by_path(query: list, opts: dict = None) -> str:
+    """Walk a chain of description queries down the address list, level by level.
+
+    Each entry of `query` is scoped by the record the previous entry selected:
+    entry 1 runs under opts["parentId"], entry 2 under entry 1's record id, and
+    so on. A step with no match stops the walk.
+
+    Args:
+        query: Non-empty list of match objects — the same shape as
+            get_memory_record_by's conditions: {"re": ...}, {"text": ...},
+            {"id": ...}. Do not put parentId in them: the path owns the scope.
+        opts: Optional {"parentId": int} — scope of the first entry. Omit for
+            no constraint, -1 for top-level records.
+
+    Each step follows the first match in display order, but still reports how
+    many records it matched (`matched` in the path entries).
+
+    `path` is always returned — on success it is the full chain, on failure
+    only the steps that completed (empty when nothing matched yet), so you can
+    see exactly how far the walk got.
+
+    Returns JSON with: success, depth, path (one entry per completed step:
+    {index, parentId, matched, id, description}), records and record.
+    """
+    params = {"query": query}
+    if opts is not None:
+        params["opts"] = opts
+    return format_result(ce_client.send_command("get_memory_record_by_path", params))
 
 @mcp.tool()
 def create_memory_record(description: str, address: str, var_type: str = "dword") -> str:
