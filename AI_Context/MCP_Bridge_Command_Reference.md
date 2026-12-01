@@ -2641,6 +2641,38 @@ rejected with `INVALID_PARAMS` rather than silently scanning for nothing.
 
 ---
 
+### `get_memory_record_by`
+
+**Purpose:** Find memory records whose description matches a Lua pattern or a literal substring. Searches every record — nested ones included — and returns matches in address-list display order.
+
+**Parameters:**
+- `re` (str, optional): Lua pattern matched against the description (e.g. `"^00[1-9] "`). A malformed pattern returns `INVALID_PARAMS` instead of failing mid-scan.
+- `text` (str, optional): Literal substring matched against the description; pattern metacharacters are treated as plain characters (`"0.5"` does not match `"0x5"`).
+- `offset` (int, default `0`): Number of matches to skip.
+- `limit` (int, default `100`): Maximum number of matches to return.
+
+At least one of `re` / `text` is required; when both are supplied a record must satisfy both.
+
+**Returns:** JSON with:
+- `success` (bool)
+- `total` (int): Total matches, before `offset` / `limit` are applied.
+- `offset` (int)
+- `limit` (int)
+- `returned` (int)
+- `re` (str), `text` (str): Echoed query; each is omitted when not supplied.
+- `records` (array): List of `{id, description, address, type, value, enabled, options, color, collapsed, is_group_header}`.
+
+**Lua API:** the core is the global `findMemoryRecords(query)`, callable directly from `evaluate_lua`. It takes the same `re` / `text` / `offset` / `limit` keys, but `limit` omitted means *no limit*, and `records` holds live `MemoryRecord` objects rather than plain tables. `cmd_get_memory_record_by` is a thin wrapper that only converts them and applies the MCP default `limit` of 100.
+
+```lua
+local r = findMemoryRecords{ re = "^00[1-9] " }
+for _, rec in ipairs(r.records) do print(rec.ID, rec.Description) end
+```
+
+**Error codes:** `INVALID_PARAMS`, `CE_API_UNAVAILABLE`
+
+---
+
 ### `create_memory_record`
 
 **Purpose:** Add a new memory record to the cheat table.
